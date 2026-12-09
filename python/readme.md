@@ -47,11 +47,27 @@ for response batches. Both port fields accept values from `1` to `65535`.
 
 ![Active Driver multi-frequency GUI showing the default components and MEG waveform](images/ad_gui_mf.jpg)
 
-The plot updates as you edit the two sine-wave amplitudes and frequencies.
+The plot updates as you edit the two acoustic amplitudes and frequencies.
 It shows the normalized component sum, the individual components, and the MEG
 waveform. MEG settings include type (`121` or `11`), amplitude in mT/m,
-frequency, lobe count, and slew rate in mT/m/s. Calculated fields show normalized
+frequency, lobe count, and slew rate in T/m/s. Calculated fields show normalized
 amplitudes, MENC values, GCD frequency, duration in periods, and trigger interval.
+Calculations sample time from minus half the plot interval to plus half the
+interval (phase -pi to +pi for one fundamental cycle). Acoustic waves use
+cosine for MEG type `121` and sine for type `11`, evaluated at this centered
+time directly, and the MEG train is centered at zero with
+zero padding on both sides when the plot interval is longer than the train.
+MENC, TXT export, and download use these same centered samples.
+Each MENC field displays `MENC / MENC_max` with one decimal place, where
+`M_MAX = MENC * normalized_amplitude` for that acoustic component.
+MENC is reported in `pi-rad/um` as `1e6 * pi^2 * acoustic_frequency /
+gradient_amplitude / gamma / abs(sum(acoustic_wave * MEG_wave))`,
+with `gamma = 2.675e8 rad/s/T` and gradient
+amplitude converted from mT/m to T/m. The sum uses the signed products of
+the normalized acoustic component (times Gain) and normalized MEG samples,
+with absolute value applied after summation and without time-step weighting.
+Zero overlap or gradient amplitude displays
+`inf`; zero acoustic frequency displays `N/A`.
 
 - **TXT** saves the normalized component sum as 1,024 samples, one value per
   line with seven decimal places. Previewing and exporting need no device.
