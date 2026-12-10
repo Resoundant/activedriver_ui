@@ -84,8 +84,9 @@ def meg_waveform(amplitude, frequency, slew_rate, *, waveform_type="121",
     interior trapezoids last T/2, alternate polarity, and use half the
     slew rate. Each starts and ends at zero; the requested amplitude
     must fit within the lobe duration.
-    Type 11 transitions from +A to
-    -A at the midpoint of each cycle. T = 1/frequency; slew is in T/m/s.
+    Type 11 ramps from zero to +A, crosses zero at the midpoint toward -A,
+    and back to zero at the end of each cycle.
+    T = 1/frequency; slew is in T/m/s.
     Peaks are capped at the requested amplitude. Center the train of
     lobes full periods at t=0, with zero outside the train.
     Zero Hz produces a flat zero.
@@ -145,9 +146,11 @@ def meg_waveform(amplitude, frequency, slew_rate, *, waveform_type="121",
                     value = max(0.0, slew_rate * (lobe_time - lobe_elapsed))
                 value *= polarity
             else:
-                distance_from_zero = (0.5 - phase) / frequency
-                value = max(-abs(amplitude), min(abs(amplitude),
-                                                 distance_from_zero * slew_rate))
+                half_phase = phase if phase < 0.5 else phase - 0.5
+                distance_from_zero = min(half_phase, 0.5 - half_phase) / frequency
+                value = min(abs(amplitude), distance_from_zero * slew_rate)
+                if phase >= 0.5:
+                    value = -value
             if amplitude < 0:
                 value = -value
         samples.append((time, value))
