@@ -6,6 +6,18 @@ import socket
 import time
 
 
+def TrueIfOK(response: str) -> bool:
+    """Return whether the command response indicates success."""
+    return response == "OK"
+
+def PrintIfError(response:str, command:str|None = None):
+    """Return whether the command response indicates success."""
+    if command is None:
+        command = "Command"
+    if not TrueIfOK(response):
+        print(f"{command} failed")
+
+
 class ActiveDriverApi(ABC):
     """Device commands using the transport's _command and QueryValue methods."""
 
@@ -24,15 +36,15 @@ class ActiveDriverApi(ABC):
 
     # Setting Profile Information
 
+    def SendCmdToSocket(self, cmd: str, sock: socket.socket, float_delay_s=0.01):
+        sock.sendto(cmd.encode("ascii"), (self.ip, self.port))
+        time.sleep(float_delay_s)
+
     def SetProfile(self, val: int) -> str:
         return self._command("+P" + str(val))
 
     def SetFrequency(self, val: float) -> str:
         return self._command("+F" + str(val))
-
-    def SendCmdToSocket(self, cmd: str, sock: socket.socket, float_delay_s=0.01):
-        sock.sendto(cmd.encode("ascii"), (self.ip, self.port))
-        time.sleep(float_delay_s)
 
     def SetAmplitude(self, val: float) -> str:
         return self._command("+A" + str(val))

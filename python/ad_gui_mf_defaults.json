@@ -1,0 +1,31 @@
+{
+  "fields": {
+    "ad_ip": "10.0.1.30",
+    "ad_port": "2000",
+    "host_ip": "",
+    "host_port": "2000",
+    "driver_amplitude": "50",
+    "additional_duration": "3"
+  },
+  "components": [
+    {
+      "index": 1,
+      "amplitude": "1",
+      "frequency": "60",
+      "gain": "1"
+    },
+    {
+      "index": 2,
+      "amplitude": "0",
+      "frequency": "0",
+      "gain": "1"
+    }
+  ],
+  "meg": {
+    "amplitude": "45",
+    "frequency": "60",
+    "type": "121",
+    "slew": "200",
+    "lobes": "1"
+  }
+}
