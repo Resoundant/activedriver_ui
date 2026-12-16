@@ -1,6 +1,32 @@
+import math
 import unittest
 
-from ad_gui_mf import meg_waveform
+from ad_gui_mf import acoustic_waveform, calculate_menc, meg_waveform
+
+
+class ComplexAcousticWaveformTests(unittest.TestCase):
+    def test_quadratures_match_real_waveforms(self):
+        components = [(0.7, 60), (-0.2, 90)]
+        _, iq = acoustic_waveform(components)
+        for time, value in iq:
+            self.assertIsInstance(value, complex)
+            sine = sum(amplitude * math.sin(math.tau * frequency * time)
+                       for amplitude, frequency in components)
+            cosine = sum(amplitude * math.cos(math.tau * frequency * time)
+                         for amplitude, frequency in components)
+            self.assertAlmostEqual(value.real, sine)
+            self.assertAlmostEqual(value.imag, cosine)
+
+    def test_zero_frequency_stays_zero(self):
+        _, samples = acoustic_waveform([(1, 0)])
+        self.assertTrue(all(isinstance(value, complex) and value == 0j for _, value in samples))
+
+    def test_menc_is_invariant_to_quadrature_rotation(self):
+        _, samples = acoustic_waveform([(1, 60)])
+        _, meg = meg_waveform(1, 60, 200, waveform_type="11")
+        rotated = [(time, 1j * value) for time, value in samples]
+        self.assertAlmostEqual(calculate_menc(1, meg, 60, samples),
+                               calculate_menc(1, meg, 60, rotated))
 
 
 class Meg11WaveformTests(unittest.TestCase):

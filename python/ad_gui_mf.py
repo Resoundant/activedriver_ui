@@ -36,18 +36,18 @@ def frequency_gcd(frequencies):
     return float(Fraction(numerator, denominator))
 
 
-def acoustic_waveform(components, *, period=None, use_cosine=False):
+def acoustic_waveform(acoustic_components, *, period=None):
     """Sample 1024 points from -period/2 to +period/2; zero amplitude or Hz adds zero.
 
     A single fundamental cycle therefore runs from phase -pi to +pi.
-    Use cosine instead of sine when requested; zero Hz still adds zero.
+    Values are always complex: sine + 1j*cosine; zero Hz still adds zero.
     """
-    for amplitude, frequency in components:
+    for amplitude, frequency in acoustic_components:
         if not math.isfinite(amplitude) or not math.isfinite(frequency):
             raise ValueError("Amplitude and frequency must be finite numbers")
         if frequency < 0:
             raise ValueError("Frequency must be zero or positive")
-    frequencies = [frequency for _, frequency in components if frequency > 0]
+    frequencies = [frequency for _, frequency in acoustic_components if frequency > 0]
     fundamental = frequency_gcd(frequencies)
     if frequencies and fundamental == 0:
         raise ValueError("Common frequency is too small to plot")
@@ -59,18 +59,20 @@ def acoustic_waveform(components, *, period=None, use_cosine=False):
     if not math.isfinite(cycles):
         raise ValueError("Frequency range is too large to plot")
     count = 1024
-    active_components = [(amplitude, frequency) for amplitude, frequency in components
+    active_components = [(amplitude, frequency) for amplitude, frequency in acoustic_components
                          if amplitude != 0 and frequency != 0]
     if not active_components:
-        return period, [(period * (index / (count - 1) - 0.5), 0.0)
+        return period, [(period * (index / (count - 1) - 0.5),
+                         0j)
                         for index in range(count)]
-    oscillator = math.cos if use_cosine else math.sin
+    def oscillator(phase):
+        return complex(math.sin(phase), math.cos(phase))
     samples = []
     for index in range(count):
         time = period * (index / (count - 1) - 0.5)
         value = sum(amplitude * oscillator(math.tau * (frequency * time))
                     for amplitude, frequency in active_components)
-        if not math.isfinite(value):
+        if not (math.isfinite(value.real) and math.isfinite(value.imag)):
             raise ValueError("Combined amplitude is too large to plot")
         samples.append((time, value))
     return period, samples
@@ -157,49 +159,54 @@ def meg_waveform(amplitude, frequency, slew_rate, *, waveform_type="121",
     return period, samples
 
 
-def normalize_waveform(components, samples):
+def normalize_waveform(acoustic_components, samples):
     """Apply one shared gain based on the peak of the summed waveform."""
     peak = max(abs(value) for _, value in samples)
     if peak == 0:
-        return [0.0 for _ in components], [(time, 0.0) for time, _ in samples]
-    amplitudes = [amplitude / peak for amplitude, _ in components]
+        return [0.0 for _ in acoustic_components], [(time, 0j) for time, _ in samples]
+    amplitudes = [amplitude / peak for amplitude, _ in acoustic_components]
     if not all(math.isfinite(amplitude) for amplitude in amplitudes):
         raise ValueError("Normalized amplitude is too large to plot")
     return amplitudes, [(time, value / peak) for time, value in samples]
 
 
-def calculate_menc(vib_frequency, gradient_amplitude, acoustic_samples, meg_samples):
-    """Compute 1e6*pi^2*f_v / G_o / gamma / abs(sum(acoustic * normalized MEG)).
+def calculate_menc(gradient_amplitude, meg_samples, vib_frequency, accoustic_samples_iq):
+    """Compute MENC from the magnitude of the integrated complex overlap.
 
     Report the scaled result in pi-rad/um.
 
-    G is supplied in mT/m and converted to T/m. Acoustic samples are the
-    plotted normalized component, scaled by gain. Take the absolute value
-    after summing signed products, without time-step weighting or combining
-    sine/cosine quadratures.
+    G is supplied in mT/m and converted to T/m. Acoustic samples contain
+    sine in the real part and cosine in the imaginary part, and are
+    normalized to unit peak magnitude. Sum complex products with the
+    normalized MEG before taking the magnitude, including time-step weighting.
     """
     if not math.isfinite(vib_frequency) or vib_frequency < 0:
         raise ValueError("MENC frequency must be finite and nonnegative")
     if not math.isfinite(gradient_amplitude) or gradient_amplitude < 0:
         raise ValueError("MENC gradient amplitude must be finite and nonnegative")
-    acoustic_peak = max(abs(value) for _, value in acoustic_samples) or 1.0
-    acoustic_samples = [(time, value / acoustic_peak)
-                        for time, value in acoustic_samples]
+    # normalize accoustic samples to 1
+    acoustic_peak = max(abs(value) for _, value in accoustic_samples_iq) or 1.0
+    accoustic_samples_iq = [(time, value / acoustic_peak)
+                           for time, value in accoustic_samples_iq]
 
     products = []
     for (time, acoustic_value), (meg_time, meg_value) in zip(
-            acoustic_samples, meg_samples, strict=True):
+            accoustic_samples_iq, meg_samples, strict=True):
         if time != meg_time:
             raise ValueError("MENC waveforms must use the same time grid")
+        
         product = acoustic_value * meg_value
-        if not math.isfinite(product):
+        if not (math.isfinite(product.real) and math.isfinite(product.imag)):
             raise ValueError("MENC sample product must be finite")
+        
         products.append(product)
-    dt = acoustic_samples[1][0] - acoustic_samples[0][0]
-    overlap = abs(dt * math.fsum(products))
-    # give each end point half weight
-    # overlap = abs(dt * (math.fsum(products)- 0.5 * products[0] - 0.5 * products[-1]))
-    #print(f"Numerical sum of acc*MEG for f_v={vib_frequency} is {overlap}")
+    dt = accoustic_samples_iq[1][0] - accoustic_samples_iq[0][0]
+    complex_sum = complex(
+        math.fsum(p.real for p in products),
+        math.fsum(p.imag for p in products),
+    )
+    overlap = abs(dt * complex_sum)
+
     if vib_frequency == 0:
         return math.nan
     if gradient_amplitude == 0 or overlap == 0:
@@ -275,10 +282,10 @@ class ActiveDriverMultiFrequencyGui:
         components_frame.columnconfigure(4, weight=1)
         components_frame.columnconfigure(5, weight=1)
         for column, label in enumerate(["Component", "Amplitude", "Frequency (Hz)",
-                                        "Gain", "Normalized amplitude", "MENC (pi-rad/um)"]):
+                                        "Gain", "Normalized amplitude", "MENC rel/max (pi-rad/um)"]):
             ttk.Label(components_frame, text=label).grid(
                 row=0, column=column, sticky="w", padx=8, pady=4)
-        self.components = []
+        self.acoustic_components = []
         self.normalized_amplitudes = []
         self.gain = []
         self.menc_values = []
@@ -326,7 +333,7 @@ class ActiveDriverMultiFrequencyGui:
                 ttk.Entry(lobes_cell, textvariable=self.meg_lobes, width=10).grid(
                     row=0, column=1, sticky="ew")
             else:
-                self.components.append(values)
+                self.acoustic_components.append(values)
                 gain = tk.StringVar(value=waveform_defaults["gain"])
                 self.gain.append(gain)
                 ttk.Label(components_frame, textvariable=gain).grid(
@@ -383,7 +390,7 @@ class ActiveDriverMultiFrequencyGui:
         ttk.Label(frame, textvariable=self.status, wraplength=680).grid(
             row=6, column=0, columnspan=4, sticky="w", pady=(8, 0))
         self.canvas.bind("<Configure>", self.update_plot)
-        for component in [*self.components, self.meg]:
+        for component in [*self.acoustic_components, self.meg]:
             for value in component:
                 value.trace_add("write", self.update_plot)
         self.meg_slew.trace_add("write", self.update_plot)
@@ -402,7 +409,7 @@ class ActiveDriverMultiFrequencyGui:
             component_defaults = sorted(
                 defaults["components"], key=lambda component: component["index"])
             for (amplitude, frequency), gain, component in zip(
-                    self.components, self.gain, component_defaults, strict=True):
+                    self.acoustic_components, self.gain, component_defaults, strict=True):
                 values.extend([(amplitude, component["amplitude"]),
                                (frequency, component["frequency"]),
                                (gain, component["gain"])])
@@ -426,7 +433,7 @@ class ActiveDriverMultiFrequencyGui:
                 {"index": index, "amplitude": amplitude.get(),
                  "frequency": frequency.get(), "gain": gain.get()}
                 for index, ((amplitude, frequency), gain)
-                in enumerate(zip(self.components, self.gain), start=1)
+                in enumerate(zip(self.acoustic_components, self.gain), start=1)
             ],
             "meg": {
                 "amplitude": self.meg[0].get(),
@@ -518,6 +525,77 @@ class ActiveDriverMultiFrequencyGui:
             self.status.set(f"Save failed: {exc}")
 
     def update_plot(self, *_):
+        self._reset_plot()
+        try:
+            # extract MEG info from GUI
+            gradient_amplitude = float(self.meg[0].get())
+            meg_frequency = float(self.meg[1].get())
+            if meg_frequency <= 0:
+                raise ValueError("MEG frequency must be a positive whole number")
+            lobes = int(self.meg_lobes.get())
+            if lobes < 1:
+                raise ValueError("MEG lobes must be a positive whole number")
+
+            # extract acoustic info from GUI
+            acoustic_components = [
+                (float(amplitude.get()), float(frequency.get()))
+                for amplitude, frequency in self.acoustic_components
+            ]
+            for amplitude, frequency in acoustic_components:
+                if not math.isfinite(amplitude) or not math.isfinite(frequency):
+                    raise ValueError("Amplitude and frequency must be finite numbers")
+                if frequency < 0:
+                    raise ValueError("Frequency must be zero or positive")
+                
+            # Choose the shared time span before sampling either waveform.    
+            fundamental = frequency_gcd([frequency for _, frequency in acoustic_components])
+            if fundamental == 0 and any(frequency > 0 for _, frequency in acoustic_components):
+                raise ValueError("Common frequency is too small to plot")
+            period = 1 / fundamental if fundamental else 1.0
+            if meg_frequency > 0:
+                period = max(period, lobes / meg_frequency)
+
+            # generate meg waveform
+            _, physical_meg_samples = meg_waveform(
+                gradient_amplitude, meg_frequency, float(self.meg_slew.get()),
+                waveform_type=self.meg_type.get(), lobes=lobes, period=period)
+            meg_amplitude = abs(gradient_amplitude)
+            meg_samples = [(time, value / meg_amplitude if meg_amplitude else 0.0)
+                           for time, value in physical_meg_samples]
+
+            _, samples = acoustic_waveform(acoustic_components, period=period)
+            amplitudes, samples = normalize_waveform(acoustic_components, samples)
+            component_samples = [
+                acoustic_waveform([(amplitude, frequency)],
+                                  period=period)[1]
+                for amplitude, (_, frequency) in zip(amplitudes, acoustic_components)]
+
+            self._update_amplitude_and_menc_values(
+                acoustic_components, amplitudes, component_samples, meg_amplitude, meg_samples)
+            self._update_timing_values(acoustic_components)
+            
+        except ValueError as exc:
+            self.status.set(f"Enter numeric amplitudes, frequencies, slew rate, "
+                            f"and a positive whole number of MEG lobes. {exc}")
+            return
+
+        plot_samples = [(time, value.real) for time, value in samples]
+        self.waveform_samples = plot_samples
+        component_plot_samples = [
+            [(time, value.real)
+             for time, value in waveform]
+            for waveform in component_samples]
+        self.download_button.state(["!disabled"])
+        self.txt_button.state(["!disabled"])
+        self._draw_waveforms(period, plot_samples, meg_samples, component_plot_samples,
+                             acoustic_components)
+        if meg_frequency > 0 or any(frequency > 0 for _, frequency in acoustic_components):
+            self.status.set(f"Plot interval: {period:.6g} s. ")
+        else:
+            self.status.set("All frequencies are zero; showing flat waveforms over 1 second.")
+
+    def _reset_plot(self):
+        """Clear stale results and disable actions until inputs are valid."""
         self.waveform_samples = []
         self.download_button.state(["disabled"])
         self.txt_button.state(["disabled"])
@@ -530,71 +608,51 @@ class ActiveDriverMultiFrequencyGui:
         for value in self.menc_values:
             value.set("")
         self.meg_normalized_amplitude.set("")
-        try:
-            components = [(float(amplitude.get()), float(frequency.get()))
-                          for amplitude, frequency in self.components]
-            meg = [(float(self.meg[0].get()), float(self.meg[1].get()))]
-            lobes = int(self.meg_lobes.get())
-            if lobes < 1:
-                raise ValueError("MEG lobes must be a positive whole number")
-            use_cosine = self.meg_type.get() == "121"
-            period, _ = acoustic_waveform(components, use_cosine=use_cosine)
-            if meg[0][1] > 0:
-                period = max(period, lobes / meg[0][1])
-            _, samples = acoustic_waveform(components, period=period,
-                                           use_cosine=use_cosine)
-            amplitudes, samples = normalize_waveform(components, samples)
-            component_samples = [acoustic_waveform([(amplitude, frequency)],
-                                                   period=period,
-                                                   use_cosine=use_cosine)[1]
-                                 for amplitude, (_, frequency) in zip(amplitudes, components)]
-            _, physical_meg_samples = meg_waveform(
-                *meg[0], float(self.meg_slew.get()),
-                waveform_type=self.meg_type.get(), lobes=lobes, period=period)
-            meg_amplitude = abs(meg[0][0])
-            meg_samples = [(time, value / meg_amplitude if meg_amplitude else 0.0)
-                           for time, value in physical_meg_samples]
-            meg_peak = max(abs(value) for _, value in meg_samples)
-            self.meg_normalized_amplitude.set(f"{meg_peak:.3f}")
-            for value, amplitude in zip(self.normalized_amplitudes, amplitudes):
-                value.set(f"{amplitude:.3f}")
-            for value, component_wave, (_, frequency), gain, amplitude in zip(
-                    self.menc_values, component_samples, components, self.gain,
-                    amplitudes):
-                menc_max = calculate_menc(frequency, meg_amplitude, component_wave,
-                                      meg_samples)
-                gain_value = float(gain.get())
-                if math.isnan(menc_max):
-                    menc = math.nan
-                elif amplitude == 0 or gain_value == 0:
-                    menc = math.inf
-                else:
-                    menc = menc_max / amplitude / gain_value
-                menc_text = "N/A" if math.isnan(menc) else f"{menc:.1f}"
-                menc_max_text = "N/A" if math.isnan(menc_max) else f"{menc_max:.1f}"
-                value.set(f"{menc_text} / {menc_max_text}")
-            fundamental = frequency_gcd([frequency for _, frequency in components])
-            self.gcd_frequency.set(f"{fundamental:.12g}")
-            timing = trigger_timing(fundamental)
-            if timing is None:
-                self.duration.set("N/A")
-                self.trigger_interval.set("N/A")
-            else:
-                duration, interval_ms = timing
-                self.duration.set(str(duration))
-                self.trigger_interval.set(str(interval_ms))
-        except ValueError as exc:
-            self.status.set(f"Enter numeric amplitudes, frequencies, slew rate, "
-                            f"and a positive whole number of MEG lobes. {exc}")
-            return
 
-        self.waveform_samples = samples
-        self.download_button.state(["!disabled"])
-        self.txt_button.state(["!disabled"])
+    def _update_amplitude_and_menc_values(
+            self, acoustic_components, amplitudes, component_samples, meg_amplitude, meg_samples
+        ):
+        """Display normalized amplitudes and each component's MENC pair."""
+        meg_peak = max(abs(value) for _, value in meg_samples)
+        self.meg_normalized_amplitude.set(f"{meg_peak:.3f}")
+        for value, amplitude in zip(self.normalized_amplitudes, amplitudes):
+            value.set(f"{amplitude:.3f}")
+        for value, component_wave, (_, frequency), gain, amplitude in zip(
+                self.menc_values, component_samples, acoustic_components, self.gain,
+                amplitudes):
+            menc_max = calculate_menc(
+                meg_amplitude, meg_samples, frequency, component_wave)
+            gain_value = float(gain.get())
+            if math.isnan(menc_max):
+                menc = math.nan
+            elif amplitude == 0 or gain_value == 0:
+                menc = math.inf
+            else:
+                menc = menc_max / amplitude / gain_value
+            menc_text = "N/A" if math.isnan(menc) else f"{menc:.1f}"
+            menc_max_text = "N/A" if math.isnan(menc_max) else f"{menc_max:.1f}"
+            value.set(f"{menc_text} / {menc_max_text}")
+
+    def _update_timing_values(self, acoustic_components):
+        """Display the common frequency and corresponding trigger timing."""
+        fundamental = frequency_gcd([frequency for _, frequency in acoustic_components])
+        self.gcd_frequency.set(f"{fundamental:.12g}")
+        timing = trigger_timing(fundamental)
+        if timing is None:
+            self.duration.set("N/A")
+            self.trigger_interval.set("N/A")
+        else:
+            duration, interval_ms = timing
+            self.duration.set(str(duration))
+            self.trigger_interval.set(str(interval_ms))
+
+    def _draw_waveforms(self, period, samples, meg_samples, component_plot_samples,
+                        acoustic_components):
+        """Draw the axes, real-valued waveforms, and legend."""
         width = max(self.canvas.winfo_width(), 200)
         height = max(self.canvas.winfo_height(), 160)
         left, top, right, bottom = 70, 30, width - 20, height - 50
-        scale = max(1.0, *(abs(value) for waveform in component_samples
+        scale = max(1.0, *(abs(value) for waveform in component_plot_samples
                            for _, value in waveform))
 
         def y_position(value):
@@ -621,8 +679,10 @@ class ActiveDriverMultiFrequencyGui:
         for waveform, color, label, offset, dash in [
             (samples, "#1565c0", "Composite Wave", 0, ()),
             (meg_samples, "#e65100", f"MEG ({self.meg_type.get()})", 140, ()),
-            (component_samples[0], "#2e7d32", "Signal 1", 250, (6, 3)),
-            (component_samples[1], "#8e24aa", "Signal 2", 350, (3, 3)),
+            (component_plot_samples[0], "#2e7d32",
+             f"Acoustic({acoustic_components[0][1]:g} Hz)", 250, (6, 3)),
+            (component_plot_samples[1], "#8e24aa",
+             f"Acoustic({acoustic_components[1][1]:g} Hz)", 400, (3, 3)),
         ]:
             points = []
             for time, value in waveform:
@@ -631,11 +691,6 @@ class ActiveDriverMultiFrequencyGui:
             self.canvas.create_line(*points, fill=color, width=2, dash=dash)
             self.canvas.create_text(left + 8 + offset, top + 12, text=label,
                                     fill=color, anchor="w")
-        if any(frequency > 0 for _, frequency in components + meg):
-            self.status.set(f"Plot interval: {period:.6g} s. "
-                            )
-        else:
-            self.status.set("All frequencies are zero; showing flat waveforms over 1 second.")
 
 
 def main():
